@@ -1,8 +1,8 @@
 {
     "name": "订阅负载均衡",
     "code": "subscribe_lb",
-    "version": "1.1.0",
-    "description": "把多台节点合成订阅里的一个节点，按「用户 + 组」分配其中一台并直接下发它的完整配置（可用 IP，各成员端口/协议可不同）；带健康巡检、fail-open、域名入口自动解析和管理控制台。",
+    "version": "1.2.0",
+    "description": "把多台节点合成订阅里的一个节点。支持成员权重、机器带宽与 TCP 连接数分配、健康巡检、域名入口自动解析和管理控制台。",
     "author": "subscribe_lb contributors",
     "type": "feature",
     "require": {

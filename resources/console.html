@@ -150,6 +150,7 @@ details summary{cursor:pointer;font-size:14px}
     <label>排序 sort</label><input name="sort" type="number" step="0.1" placeholder="与节点 sort 同口径，可用小数插空">
     <label>分配间隔</label><span><input name="interval_min" type="number" min="1" max="43200" value="60" style="width:100px"> 分钟 <span class="muted">（只限制重新随机的频率，默认 60）</span></span>
     <label>分配策略</label><select name="strategy"></select>
+    <label for="bandwidthLimits">机器负载分配</label><div><textarea id="bandwidthLimits" name="bandwidth_limits" maxlength="4096" rows="3" placeholder="机器 ID=Mbps，每行一台" style="height:auto;width:100%;padding:6px 10px;resize:vertical"></textarea><div class="muted">填写至少两台实际承载入口的机器。留空沿用原策略。</div></div>
     <label>健康判定</label><select name="health_mode"></select>
     <label>域名入口解析</label><span><input name="resolve_server_id" type="number" min="1" placeholder="来源节点 ID，留空=不解析" style="width:190px"> 每 <input name="resolve_min" type="number" min="5" max="1440" value="15" style="width:70px"> 分钟</span>
     <div class="full muted" style="margin-top:-4px">入口是域名的节点填它的 ID：面板服务器按间隔解析 A 记录（只取 IPv4），每个 IP 自动成为一个成员，订阅里下发 IP；IP 从 DNS 消失自动停用、回来自动启用；该节点自身作为隐藏成员保留（仍负责监听与计费）。</div>
@@ -369,6 +370,7 @@ details summary{cursor:pointer;font-size:14px}
     f.health_mode.innerHTML = Object.entries(META.health_modes).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('');
     f.gname.value = g ? g.name : ''; f.enabled.checked = g ? g.enabled : true; f.sort.value = g ? g.sort : '';
     f.interval_min.value = g ? Math.round(g.interval_seconds / 60) : 60; f.strategy.value = g ? g.strategy : 'random';
+    f.bandwidth_limits.value = g?.bandwidth_limits || '';
     f.health_mode.value = g ? g.health_mode : 'heartbeat'; f.remark.value = g ? (g.remark || '') : '';
     f.resolve_server_id.value = g && g.resolve_server_id ? g.resolve_server_id : ''; f.resolve_min.value = g ? Math.round((g.resolve_interval || 900) / 60) : 15;
     $('#dlgGroupMembersWrap').style.display = g ? 'none' : '';
@@ -379,7 +381,7 @@ details summary{cursor:pointer;font-size:14px}
     if (!g && sort === '' && picked.length) { const srv = (await servers()).filter(s => picked.includes(s.id)); sort = Math.min(...srv.map(s => +s.sort || 0)); }
     if (g && g.enabled && !f.enabled.checked && !confirm('停用后：组不下发，成员也不会单独下发（整组下线）。确定停用？')) return;
     try {
-      const r = await api('/group/save', { id: g ? g.id : null, name: f.gname.value, enabled: f.enabled.checked, sort: sort === '' ? 0 : +sort, interval_seconds: Math.round(+f.interval_min.value * 60), strategy: f.strategy.value, health_mode: f.health_mode.value, remark: f.remark.value || null, server_ids: picked, resolve_server_id: f.resolve_server_id.value === '' ? null : +f.resolve_server_id.value, resolve_interval: Math.round(+f.resolve_min.value * 60) });
+      const r = await api('/group/save', { id: g ? g.id : null, name: f.gname.value, enabled: f.enabled.checked, sort: sort === '' ? 0 : +sort, interval_seconds: Math.round(+f.interval_min.value * 60), strategy: f.strategy.value, bandwidth_limits: f.bandwidth_limits.value, health_mode: f.health_mode.value, remark: f.remark.value || null, server_ids: picked, resolve_server_id: f.resolve_server_id.value === '' ? null : +f.resolve_server_id.value, resolve_interval: Math.round(+f.resolve_min.value * 60) });
       const rv = r && r.resolve;
       toast(rv ? (rv.error ? '已保存，但解析失败：' + rv.error : '已保存，已解析' + (rv.lines && rv.lines.length ? '：' + rv.lines.join('；') : '（无变化）')) : '已保存', rv && rv.error); SERVERS = null; load();
     } catch (e) { toast(e.message, true); }

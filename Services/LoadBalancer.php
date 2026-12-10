@@ -44,6 +44,9 @@ final class LoadBalancer
     private array $memberIndex = [];
     /** collapse() 记下的：gid => [server_id => 服务器数组]（本用户视角的可用成员） */
     private array $pending = [];
+    /** @var array<int, array> Subscription-visible servers, including the upstream carrier for child entries. */
+    private array $availableAll = [];
+    private ?MachineLoadPreference $machineLoadPreference = null;
     private AssignmentStore $store;
 
     private function __construct()
@@ -125,6 +128,7 @@ final class LoadBalancer
     public function collapse(array $servers, User $user): array
     {
         $this->pending = [];
+        $this->availableAll = [];
         if (!$this->active) {
             return $servers;
         }
@@ -132,6 +136,7 @@ final class LoadBalancer
             $available = [];
             $kept = [];
             foreach ($servers as $server) {
+                $this->availableAll[(int) $server['id']] = $server;
                 $sid = (int) ($server['id'] ?? 0);
                 $hit = isset($server[self::META_KEY]) ? null : ($this->memberIndex[$sid] ?? null);
                 if ($hit !== null) {
@@ -289,10 +294,18 @@ final class LoadBalancer
             return $this->decorate($group, $pool->server($sid), 'degraded', null);
         }
 
+        $options = json_decode($group['strategy_options'] ?? '{}', true);
+        $capacity = $options['bandwidth_capacity_mbps'] ?? null;
+        $choiceIds = $pool->candidates;
+        if ($pool->tier === MemberPool::TIER_ACTIVE && is_array($capacity) && count($capacity) >= 2) {
+            $this->machineLoadPreference ??= new MachineLoadPreference();
+            $choiceIds = $this->machineLoadPreference->choose($pool, $choiceIds, $this->availableAll, $capacity, $now) ?: $choiceIds;
+        }
+
         $strategy = StrategyRegistry::resolve($group['strategy'] ?? null, $gid);
         for ($attempt = 0; $attempt < 3; $attempt++) {
             $candidates = [];
-            foreach ($pool->candidates as $cid) {
+            foreach ($choiceIds as $cid) {
                 $candidates[] = $pool->entries[$cid];
             }
             $sid = $strategy->choose($candidates, new AllocationContext(
@@ -303,8 +316,8 @@ final class LoadBalancer
                 $pool->tier,
                 $now
             ));
-            if (!$pool->isCandidate($sid)) {
-                $sid = $pool->candidates[0];
+            if (!in_array($sid, $choiceIds, true)) {
+                $sid = $choiceIds[0];
             }
 
             try {

@@ -11,6 +11,7 @@ use Plugin\SubscribeLb\Services\EventLog;
 use Plugin\SubscribeLb\Services\GroupInspector;
 use Plugin\SubscribeLb\Services\HealthEvaluator;
 use Plugin\SubscribeLb\Services\LoadBalancer;
+use Plugin\SubscribeLb\Services\MachineLoadPreference;
 use Plugin\SubscribeLb\Services\MemberPool;
 use Plugin\SubscribeLb\Services\ServerSnapshot;
 use Plugin\SubscribeLb\Services\StrategyRegistry;
@@ -101,6 +102,7 @@ class AdminController extends Controller
                 'sort' => (float) $group['sort'],
                 'interval_seconds' => (int) $group['interval_seconds'],
                 'strategy' => $group['strategy'],
+                'bandwidth_limits' => MachineLoadPreference::capacityLines($group),
                 'health_mode' => HealthEvaluator::normalizeMode($group['health_mode']),
                 'remark' => $group['remark'],
                 'resolve_server_id' => isset($group['resolve_server_id']) ? ($group['resolve_server_id'] !== null ? (int) $group['resolve_server_id'] : null) : null,
@@ -248,6 +250,7 @@ class AdminController extends Controller
             'sort' => 'nullable|numeric',
             'interval_seconds' => 'nullable|integer|min:' . LoadBalancer::MIN_INTERVAL . '|max:' . LoadBalancer::MAX_INTERVAL,
             'strategy' => 'nullable|string|max:32',
+            'bandwidth_limits' => 'sometimes|nullable|string|max:4096',
             'health_mode' => 'nullable|string|max:32',
             'remark' => 'nullable|string|max:255',
             'server_ids' => 'nullable|array|max:100',   // 仅新建时：同时加入的成员
@@ -336,6 +339,20 @@ class AdminController extends Controller
             'remark' => $request->input('remark'),
             'updated_at' => $now,
         ];
+        if ($request->has('bandwidth_limits')) {
+            try {
+                $limits = MachineLoadPreference::parseCapacityLines((string) $request->input('bandwidth_limits'));
+            } catch (\InvalidArgumentException $error) {
+                return $this->fail([422, $error->getMessage()]);
+            }
+            $options = json_decode($existing->strategy_options ?? '{}', true) ?: [];
+            if ($limits) {
+                $options['bandwidth_capacity_mbps'] = $limits;
+            } else {
+                unset($options['bandwidth_capacity_mbps']);
+            }
+            $data['strategy_options'] = $options ? json_encode($options, JSON_THROW_ON_ERROR) : null;
+        }
         if (Schema::hasColumn(Tables::GROUPS, 'resolve_server_id')) {
             $data['resolve_server_id'] = $resolveId;
             $data['resolve_interval'] = $request->filled('resolve_interval') ? (int) $request->input('resolve_interval')
