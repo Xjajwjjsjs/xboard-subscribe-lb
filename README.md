@@ -39,7 +39,11 @@
 
 在组设置的「机器负载分配」中填写至少两台机器，每行一个 `机器ID=Mbps`，例如 `101=1000`。机器 ID 在 Xboard 机器列表中查看。适用于公布入口与节点承载在同一台机器的组。多个 IP 共用同一承载时，系统合计该机的成员权重。
 
-分配时使用最近五分钟的带宽和 TCP 已建立连接数。系统用收发中较高的一侧计算带宽占用，并按带宽余量和连接负载调整新分配概率。每项指标需要至少三个有效分钟样本。采样不足时使用其余有效指标，两项均缺时使用成员权重。有效订阅分配沿用至到期，客户端更新订阅后取得新入口。
+### 带宽额度口径（v1.2.1）
+
+对等线路填 `101=1000`，代表上下行各 1,000 Mbps，按同一时刻较高方向计算占用。上下行共享线路填 `102=1000/合计` 或 `102=1000/combined`，代表该机器上下行合计 1,000 Mbps，按同一时刻收发速率之和计算占用。比如接收 600 Mbps、发送 400 Mbps，对等线路占用 60%，共享线路占用 100%。
+
+分配时使用最近五分钟的带宽占用中位数和 TCP 已建立连接数，按带宽余量和连接负载调整新分配概率。每项指标需要至少三个有效分钟样本。采样不足时使用其余有效指标，两项均缺时使用成员权重。有效订阅分配沿用至到期，客户端更新订阅后取得新入口。
 
 带宽优先使用同组机器的出入口网卡样本，采样未齐时使用 Xboard 的机器负载历史。现有监控可把连接数和网卡速率写入 `lb-machine-connections.json`。数据格式为按机器 ID 分组的 `[{"at":1730000000,"established":800,"rx_mbps":310.2,"tx_mbps":290.7}]` 数组，时间为 Unix 秒，网卡速率可省略。SQLite 默认读取数据库同目录，其他数据库默认读取 `storage/app`。多实例可使用共享路径并配置 `XBOARD_LB_CONNECTION_SAMPLES`。
 
@@ -49,7 +53,7 @@
 python3 tools/sample-machine-connections.py /path/to/machines.json /shared/lb-machine-connections.json
 ```
 
-已安装的组默认沿用原有成员权重。通过后台上传 `subscribe_lb-1.2.0.zip` 完成更新后，可逐组启用。
+通过后台上传 `subscribe_lb-1.2.1.zip` 完成更新后，可逐组启用并填写各机器的带宽额度口径。
 
 ## 规则
 
@@ -102,3 +106,39 @@ php artisan sub-lb:external <来源> --port=443 --up=1.1.1.1 --down=2.2.2.2   # 
 ## License
 
 MIT
+
+## 共享中转池
+
+在负载均衡组填写实际落地国家的两字母代码及所在地区，再把已部署并验证的入口加入该组。成员使用原落地的出口、认证与计费。订阅刷新时，插件会识别入口 IP 对应的物理机，先检查方向限制，再结合已验证路径的时延、本地优先、实时带宽利用率与 TCP 连接数调整权重。单个出口的多个入口 IP 共用该物理机的容量。
+
+通过 `XBOARD_LB_RELAY_INVENTORY` 指定机器清单。SQLite 默认使用数据库所在目录的 `lb-relay-inventory.json`，MySQL 或 MariaDB 默认使用 `storage/app/lb-relay-inventory.json`。容器部署使用主端、订阅进程都可读取的挂载文件。以下示例使用文档测试地址。
+
+```json
+{
+  "machines": {
+    "101": {
+      "country": "JP",
+      "state": "active",
+      "capacity_mbps": 1000,
+      "bandwidth_mode": "combined",
+      "addresses": ["192.0.2.10"]
+    },
+    "102": {
+      "country": "SG",
+      "state": "active",
+      "capacity_mbps": 1000,
+      "bandwidth_mode": "combined",
+      "addresses": ["192.0.2.20"]
+    }
+  },
+  "rules": {
+    "local_only_destinations": ["JP"],
+    "ingress_area_denials": {"SG": ["europe", "americas"]},
+    "local_weight": 1.5
+  }
+}
+```
+
+`combined` 按网卡收发合计，`duplex` 按较繁忙的方向。为新机器登记地区、带宽与地址，任何已就绪的成员都可按规则参与。不符合规则的路径在已有分配和故障回退中同样排除。旧组可沿用原分配配置。实测路径时延以毫秒登记；带采样时间的记录六小时后回到本地和负载权重。新入口在补齐时延样本前继续参与健康候选的加权。
+
+`tools/relay-inventory.py` 提供 `register`、`address` 和 `refresh`。更换 IP 时先登记并验证新地址，再更新入口成员，旧 IP 沿用健康摘除和回退流程。原域名跟随、人工停用、外部封锁与证书校验继续作用于地址。定期运行 `refresh` 可以用现有 SSH 采样配置发现网卡上的新增公网地址，运营商 NAT 地址可用 `address --add` 登记。

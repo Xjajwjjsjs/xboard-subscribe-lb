@@ -103,6 +103,7 @@ class AdminController extends Controller
                 'interval_seconds' => (int) $group['interval_seconds'],
                 'strategy' => $group['strategy'],
                 'bandwidth_limits' => MachineLoadPreference::capacityLines($group),
+                'relay_destination' => json_decode($group['strategy_options'] ?? '{}', true)['relay_destination'] ?? null,
                 'health_mode' => HealthEvaluator::normalizeMode($group['health_mode']),
                 'remark' => $group['remark'],
                 'resolve_server_id' => isset($group['resolve_server_id']) ? ($group['resolve_server_id'] !== null ? (int) $group['resolve_server_id'] : null) : null,
@@ -251,6 +252,8 @@ class AdminController extends Controller
             'interval_seconds' => 'nullable|integer|min:' . LoadBalancer::MIN_INTERVAL . '|max:' . LoadBalancer::MAX_INTERVAL,
             'strategy' => 'nullable|string|max:32',
             'bandwidth_limits' => 'sometimes|nullable|string|max:4096',
+            'relay_country' => 'sometimes|nullable|string|regex:/^[a-zA-Z]{2}$/D',
+            'relay_area' => 'sometimes|nullable|in:asia,europe,americas,oceania,africa',
             'health_mode' => 'nullable|string|max:32',
             'remark' => 'nullable|string|max:255',
             'server_ids' => 'nullable|array|max:100',   // 仅新建时：同时加入的成员
@@ -339,18 +342,35 @@ class AdminController extends Controller
             'remark' => $request->input('remark'),
             'updated_at' => $now,
         ];
+        $options = json_decode($existing->strategy_options ?? '{}', true) ?: [];
         if ($request->has('bandwidth_limits')) {
             try {
                 $limits = MachineLoadPreference::parseCapacityLines((string) $request->input('bandwidth_limits'));
             } catch (\InvalidArgumentException $error) {
                 return $this->fail([422, $error->getMessage()]);
             }
-            $options = json_decode($existing->strategy_options ?? '{}', true) ?: [];
             if ($limits) {
                 $options['bandwidth_capacity_mbps'] = $limits;
             } else {
                 unset($options['bandwidth_capacity_mbps']);
             }
+        }
+        if ($request->hasAny(['relay_country', 'relay_area'])) {
+            $country = strtoupper((string) $request->input('relay_country'));
+            $area = (string) $request->input('relay_area');
+            if ($country === '' && $area === '') {
+                unset($options['relay_destination']);
+            } elseif ($country === '' || $area === '') {
+                return $this->fail([422, '请同时填写实际落地国家和地区']);
+            } else {
+                $currentDestination = $options['relay_destination'] ?? [];
+                if (($currentDestination['country'] ?? null) !== $country
+                    || ($currentDestination['area'] ?? null) !== $area) {
+                    $options['relay_destination'] = ['country' => $country, 'area' => $area];
+                }
+            }
+        }
+        if ($request->hasAny(['bandwidth_limits', 'relay_country', 'relay_area'])) {
             $data['strategy_options'] = $options ? json_encode($options, JSON_THROW_ON_ERROR) : null;
         }
         if (Schema::hasColumn(Tables::GROUPS, 'resolve_server_id')) {

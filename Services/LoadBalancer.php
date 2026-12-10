@@ -254,7 +254,7 @@ final class LoadBalancer
     private function resolve(int $gid, User $user, string $mode, ?array &$assignments, int $now): ?array
     {
         $group = $this->groups[$gid];
-        $pool = MemberPool::build($group, $group['members'], $this->pending[$gid], $now);
+        $pool = MemberPool::build($group, $group['members'], $this->pending[$gid], $now, $this->availableAll);
         $interval = self::clampInterval((int) $group['interval_seconds']);
 
         if ($pool->tier === MemberPool::TIER_NONE) {
@@ -295,9 +295,9 @@ final class LoadBalancer
         }
 
         $options = json_decode($group['strategy_options'] ?? '{}', true);
-        $capacity = $options['bandwidth_capacity_mbps'] ?? null;
+        $capacity = $pool->relayPolicy?->capacities() ?? $options['bandwidth_capacity_mbps'] ?? null;
         $choiceIds = $pool->candidates;
-        if ($pool->tier === MemberPool::TIER_ACTIVE && is_array($capacity) && count($capacity) >= 2) {
+        if ($pool->tier === MemberPool::TIER_ACTIVE && ($pool->relayPolicy !== null || (is_array($capacity) && count($capacity) >= 2))) {
             $this->machineLoadPreference ??= new MachineLoadPreference();
             $choiceIds = $this->machineLoadPreference->choose($pool, $choiceIds, $this->availableAll, $capacity, $now) ?: $choiceIds;
         }

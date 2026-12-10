@@ -16,6 +16,7 @@ namespace Plugin\SubscribeLb\Services;
  *                       —— 隐藏承载节点 = 整组入口下线
  *   parent_disabled     承载节点 enabled=0
  *   server_disabled     v2_server.enabled=0（节点后端不再运行该节点）
+ *   relay_route_blocked  实际公网入口或承载机器不符合线路地区规则
  *   member_disabled     成员状态=停用
  *   override_down       人工/外部强制不可用
  *
@@ -46,15 +47,17 @@ final class MemberPool
     public string $tier = self::TIER_NONE;
     /** 当前层的候选 server_id（按服务器排序稳定排列） */
     public array $candidates = [];
+    public ?RelayRoutePolicy $relayPolicy = null;
 
     /**
      * @param array $group 组行
      * @param array $members 该组成员行（数组）
      * @param array $availableById server_id => 服务器数组（视角见类注释）
      */
-    public static function build(array $group, array $members, array $availableById, int $now): self
+    public static function build(array $group, array $members, array $availableById, int $now, ?array $parentsById = null): self
     {
         $pool = new self();
+        $pool->relayPolicy = RelayRoutePolicy::forGroup($group);
         $tiers = [self::TIER_ACTIVE => [], self::TIER_DRAINING => [], self::TIER_FAILOPEN => []];
         $inGroup = [];
         foreach ($members as $m) {
@@ -85,6 +88,11 @@ final class MemberPool
             $parentGone = $parentTracked && !isset($availableById[$parentId]);
             $parentOff = $parentTracked && isset($availableById[$parentId])
                 && array_key_exists('enabled', $availableById[$parentId]) && $availableById[$parentId]['enabled'] === false;
+            if ($server !== null && $pool->relayPolicy !== null) {
+                $parent = ($parentsById ?? $availableById)[$parentId] ?? null;
+                $entry['ingress_machine_id'] = $pool->relayPolicy->ingress($server, $parent);
+            }
+
             if ($server === null) {
                 $entry['blocked'] = 'server_unavailable';
             } elseif ($parentGone) {
@@ -93,6 +101,8 @@ final class MemberPool
                 $entry['blocked'] = 'parent_disabled';
             } elseif (array_key_exists('enabled', $server) && $server['enabled'] === false) {
                 $entry['blocked'] = 'server_disabled';
+            } elseif (($entry['ingress_machine_id'] ?? null) === 0) {
+                $entry['blocked'] = 'relay_route_blocked';
             } elseif ($status === self::STATUS_DISABLED) {
                 $entry['blocked'] = 'member_disabled';
             } elseif ($override === 'down') {

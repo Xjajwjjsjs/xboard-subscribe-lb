@@ -39,6 +39,22 @@ final class GroupInspector
             }
         }
         $snapshot = ServerSnapshot::load(array_column($members, 'server_id'));
+        $parents = [];
+        foreach ($groups as $group) {
+            $options = json_decode($group['strategy_options'] ?? '{}', true);
+            if (!is_array($options['relay_destination'] ?? null)) {
+                continue;
+            }
+            foreach ($group['members'] as $member) {
+                $parent = (int) ($snapshot[(int) $member['server_id']]['parent_id'] ?? 0);
+                if ($parent > 0 && !isset($snapshot[$parent])) {
+                    $parents[] = $parent;
+                }
+            }
+        }
+        if ($parents) {
+            $snapshot += ServerSnapshot::load($parents);
+        }
         return ['groups' => $groups, 'members' => $members, 'snapshot' => $snapshot];
     }
 
