@@ -104,6 +104,7 @@ final class MachineLoadPreference
             $rates = $this->rates;
         }
         $utilization = [];
+        $lineRates = [];
         foreach ($machines as $machine) {
             $limit = $capacity[$machine] ?? null;
             if ($routePolicy !== null && $limit === null) {
@@ -115,6 +116,7 @@ final class MachineLoadPreference
             if ($lineRate === false || !in_array($mode, [self::DUPLEX, self::COMBINED], true)) {
                 return [];
             }
+            $lineRates[$machine] = $lineRate;
             $used = $rates[$machine][$mode] ?? null;
             if ($used === null) {
                 if ($routePolicy !== null) {
@@ -130,6 +132,18 @@ final class MachineLoadPreference
             $utilization = [];
         }
         $connections = array_intersect_key($external['connections'], $machineKeys);
+        // Scale relay shares and TCP load in opposite directions. Keep legacy member
+        // weights and the original fallback for inventories with missing limits.
+        if ($routePolicy !== null && count($lineRates) === count($machines)) {
+            $baseRate = min($lineRates);
+            foreach ($lineRates as $machine => $lineRate) {
+                $relativeCapacity = $lineRate / $baseRate;
+                $weights[$machine] *= $relativeCapacity;
+                if (isset($connections[$machine])) {
+                    $connections[$machine] /= $relativeCapacity;
+                }
+            }
+        }
         $peakConnections = $connections && ($routePolicy !== null || count($connections) === count($machines))
             ? max($connections) : 0;
         if ($routePolicy === null && !$utilization && ($peakConnections <= 0 || $peakConnections === min($connections))) {
