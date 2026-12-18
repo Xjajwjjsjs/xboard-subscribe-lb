@@ -119,6 +119,13 @@ async function test(browser,width) {
   assert.equal(await page.locator('.member').count(),12);
   assert.equal(await page.locator('test').count(),0);
   await fit();
+  const original = await first('.member').elementHandle();
+  await page.fill('#groupQ','组 1');
+  assert(await original.evaluate(e=>e.isConnected));
+  await page.fill('#groupQ','');
+  await page.fill('.member-pager input','150');
+  await page.press('.member-pager input','Enter');
+  assert.equal(await first('.member').getAttribute('data-mid'),'11788');
   await page.selectOption('.member-filter','draining');
   assert.equal(await page.locator('.member').count(),1);
   await page.selectOption('.member-filter','');
@@ -136,6 +143,7 @@ async function test(browser,width) {
   await click('.member-pager button:last-child');
   await click('#btnReload');
   await wait('#btnReload:enabled');
+  await wait('.group:not([aria-busy]) .member');
   assert.equal(await first('.member').getAttribute('data-mid'),'10012');
   await click('[data-act=health]');
   await fit();
@@ -153,7 +161,7 @@ async function test(browser,width) {
   assert.equal(await page.inputValue('[name=bandwidth_limits]'),'1=1000\n2=1000/合计');
   await submit();
   assert.equal(writes.at(-1)[1].id,1);
-  await wait('[data-act=addMembers]');
+  await wait('.group:not([aria-busy]) [data-act=addMembers]');
   await click('[data-act=addMembers]');
   await wait('#dlgMembers .picker input');
   await fit();

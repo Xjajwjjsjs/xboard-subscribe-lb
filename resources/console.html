@@ -154,6 +154,8 @@ li{margin-bottom:6px}
 .pager button{padding:6px 10px;min-height:34px;font-size:13px}
 .pager button svg{width:15px}
 .pager select{width:auto;min-height:34px;padding-block:4px}
+.jump{display:flex;align-items:center;gap:5px;white-space:nowrap}
+.pager .jump input{width:58px;text-align:center;padding-inline:5px}
 .pager:empty,.records:empty{display:none}
 dialog{width:min(690px,94vw);max-width:none;max-height:94vh;max-height:94dvh;background:var(--card);color:var(--fg);padding:0;border:1px solid var(--line);border-radius:16px;box-shadow:0 14px 54px #0003}
 dialog::backdrop{background:#09132588}
@@ -201,8 +203,11 @@ dialog form{display:flex;flex-direction:column;max-height:92vh;max-height:92dvh}
   .metric strong{font-size:22px}
   .metrics{gap:9px}
   .col-h{display:none}
-  .cols.group-toggle{grid-template-columns:1fr auto auto 16px;gap:10px 12px;padding:14px}
-  .identity{grid-column:1/3}
+  .cols.group-toggle{grid-template-columns:1.2fr .78fr .8fr 16px;gap:8px 6px;padding:14px}
+  .identity{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:baseline;grid-column:1/3}
+  .identity .row{display:contents}
+  .group-toggle>.chip{grid-column:3;justify-self:end}
+  .count{justify-content:center}
   .chev{grid-column:4;grid-row:1}
   .health,.count,.assigned{grid-row:2;display:flex;align-items:center;gap:5px;white-space:nowrap;font-size:13px}
   .assigned{grid-column:3/5;justify-content:end}
@@ -210,7 +215,6 @@ dialog form{display:flex;flex-direction:column;max-height:92vh;max-height:92dvh}
   .bar{display:none}
   .mobile-label{display:inline;color:var(--muted);font-size:12px}
   .identity small{display:inline;margin:0}
-  .identity .row{gap:6px}
   .pager{gap:6px}
   #groupPager{padding:12px}
   .search{max-width:none}
@@ -277,15 +281,6 @@ dialog form{display:flex;flex-direction:column;max-height:92vh;max-height:92dvh}
   .member .actions button:first-child{grid-column:1/-1}
   .pager{gap:5px}
   .pager button{padding-inline:8px}
-}
-@media(max-width:800px){
-  .cols.group-toggle{grid-template-columns:1.2fr .78fr .8fr 16px;gap:8px 6px}
-  .identity{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:baseline;grid-column:1/3}
-  .identity .row{display:contents}
-  .group-toggle>.chip{grid-column:3;justify-self:end}
-  .count{justify-content:center}
-}
-@media(max-width:380px){
   .group-toggle>.chip{font-size:11px;gap:3px;padding-inline:4px}
   .assigned,.health,.count{flex-wrap:wrap;white-space:normal}
   header #backLink{margin-left:auto}
@@ -504,7 +499,15 @@ dialog form{display:flex;flex-direction:column;max-height:92vh;max-height:92dvh}
     $('#authBox').hidden = false;
     $('#authBox').innerHTML = `请在同一域名的 <a href="/${esc(SECURE)}" target="_top">管理后台</a> 登录，然后刷新。`;
     $('#checkChip').textContent = '等待登录';
+    resetConsole();
+  }
+  function resetConsole() {
     META = null;
+    $('#userQ').value = '';
+    $('#groupQ').value = '';
+    $('#onlyWarn').checked = false;
+    filter = 'all';
+    groupPage = 1;
     GROUPS = visible = [];
     OPEN.clear();
     views.clear();
@@ -525,13 +528,28 @@ dialog form{display:flex;flex-direction:column;max-height:92vh;max-height:92dvh}
   function pager(el, total, page, go, size = SIZE) {
     const pages = Math.max(1, Math.ceil(total / size));
     if (pages === 1) { el.replaceChildren(); return; }
-    const options = Array.from({ length: pages }, (_, i) => `<option value="${i+1}" ${page===i+1?'selected':''}>${i+1} / ${pages}</option>`);
+    // 大列表用数字跳页，避免为数万台节点生成上千个选项。
+    const jump = pages <= 50
+      ? `<select aria-label="跳转页码">${Array.from({length:pages},(_,i) =>
+          `<option value="${i+1}" ${page===i+1?'selected':''}>${i+1} / ${pages}</option>`).join('')}</select>`
+      : `<label class="jump"><input inputmode="numeric" aria-label="跳转页码" value="${page}"> / ${pages}</label>`;
     el.innerHTML = `<button type="button" ${page<=1?'disabled':''}>上一页</button>
-      <select aria-label="跳转页码">${options.join('')}</select>
+      ${jump}
       <button type="button" ${page>=pages?'disabled':''}>下一页</button>`;
     el.firstElementChild.onclick = () => go(page-1);
     el.lastElementChild.onclick = () => go(page+1);
-    $('select',el).onchange = e => go(+e.target.value);
+    const field = $('input,select',el);
+    field.onchange = () => {
+      const n = Number(field.value);
+      if (Number.isInteger(n) && n>=1 && n<=pages && n!==page) go(n);
+      else field.value = page;
+    };
+    field.onkeydown = e => {
+      if (field.tagName==='INPUT' && e.key==='Enter') {
+        e.preventDefault();
+        field.blur();
+      }
+    };
   }
   function topOf(el) {
     if (el.getBoundingClientRect().top < 0) el.scrollIntoView({block:'start'});
@@ -557,8 +575,9 @@ dialog form{display:flex;flex-direction:column;max-height:92vh;max-height:92dvh}
       const data = await api('/fetch?view=summary');
       if (!data || typeof data.installed !== 'boolean') throw new Error('负载组数据无效');
       if (!data.installed) {
-        META = null;
-        GROUPS = [];
+        resetConsole();
+        $('#authBox').hidden = true;
+        errorBox('');
         $('#groups').innerHTML = empty('负载均衡数据表未安装：请在「插件管理」里重新安装本插件。');
         $('#checkChip').textContent = '未安装';
         return;
@@ -567,16 +586,13 @@ dialog form{display:flex;flex-direction:column;max-height:92vh;max-height:92dvh}
       pending.clear();
       const prev = new Map(GROUPS.map(g => [g.id,g]));
       META = data;
-      GROUPS = data.groups;
+      // 刷新保留展开项，详情返回时逐组更新，避免同时重建整页成员控件。
+      GROUPS = data.groups.map(g => {
+        const old = prev.get(g.id);
+        if (!OPEN.has(g.id) || g.members || !old?.members) return g;
+        return Object.assign(old,g,{warnings:old.warnings, stale:true, failed:false});
+      });
       for (const id of OPEN) if (!findGroup(id)) { OPEN.delete(id); views.delete(id); }
-      for (const g of GROUPS) {
-        // 刷新时保留已展开的高度。详情返回后只替换对应组。
-        if (OPEN.has(g.id) && !g.members && prev.get(g.id)?.members) {
-          g.members = prev.get(g.id).members;
-          g.warnings = prev.get(g.id).warnings;
-          g.stale = true;
-        }
-      }
       $('#authBox').hidden = true;
       errorBox('');
       const pr = data.probe_rules;
@@ -637,6 +653,7 @@ dialog form{display:flex;flex-direction:column;max-height:92vh;max-height:92dvh}
     const list = GROUPS.filter(g => (filter==='all'||stats(g)===filter) && (!$('#onlyWarn').checked||warnings(g))
       && (!q || `#${g.id} ${g.name} ${g.remark||''}`.toLowerCase().includes(q)));
     groupPage = reset ? 1 : Math.max(1,Math.min(groupPage,Math.ceil(list.length/SIZE)));
+    const previous = visible;
     visible = list.slice((groupPage-1)*SIZE, groupPage*SIZE);
     const ids = new Set(visible.map(g => g.id));
     for (const [id,job] of pending) if (!ids.has(id)) { job.abort(); pending.delete(id); }
@@ -645,14 +662,32 @@ dialog form{display:flex;flex-direction:column;max-height:92vh;max-height:92dvh}
       g.warnings = [];
     }
     $('#groupTotal').textContent = `共 ${list.length} 组`;
-    $('#groups').innerHTML = visible.map(g => `<article class="group" data-gid="${g.id}">
-        <button class="group-toggle cols" aria-expanded="${OPEN.has(g.id)}" aria-controls="body-${g.id}">${groupHeader(g)}</button>
-        <div class="group-body" id="body-${g.id}" hidden></div>
-      </article>`).join('') || (GROUPS.length
+    // 筛选或排序时保留仍在本页的组及其输入状态。
+    const container = $('#groups');
+    if (!visible.length) {
+      container.innerHTML = GROUPS.length
         ? '<div class="empty">没有匹配的组<button data-act="clear">清除筛选</button></div>'
-        : empty('还没有负载均衡组，点击「新建组」开始。'));
+        : empty('还没有负载均衡组，点击「新建组」开始。');
+    } else {
+      if (!previous.length) container.replaceChildren();
+      for (const g of previous) if (!visible.includes(g)) cardFor(g.id)?.remove();
+      visible.forEach((g,i) => {
+        if (previous.includes(g)) {
+          const kept = cardFor(g.id);
+          if (kept !== container.children[i]) container.insertBefore(kept,container.children[i] || null);
+          return;
+        }
+        const card = document.createElement('article');
+        card.className = 'group';
+        card.dataset.gid = g.id;
+        card.innerHTML = `<button class="group-toggle cols" aria-expanded="${OPEN.has(g.id)}" aria-controls="body-${g.id}">${groupHeader(g)}</button>
+          <div class="group-body" id="body-${g.id}" hidden></div>`;
+        container.insertBefore(card,container.children[i] || null);
+        if (OPEN.has(g.id)) { g.failed=false; showGroup(g); }
+      });
+    }
+    pump();
     pager($('#groupPager'),list.length,groupPage,n => { groupPage=n; renderGroups(); topOf($('#list')); });
-    for (const g of visible) if (OPEN.has(g.id)) { g.failed = false; showGroup(g); }
     syncFoldAll();
   }
 
@@ -662,7 +697,6 @@ dialog form{display:flex;flex-direction:column;max-height:92vh;max-height:92dvh}
     body.hidden = false;
     if (g.members) renderDetail(g,body);
     else body.innerHTML = '<div role="status" class="muted">正在加载成员…</div>';
-    pump();
   }
   function pump() {
     for (const g of visible) {
@@ -673,6 +707,7 @@ dialog form{display:flex;flex-direction:column;max-height:92vh;max-height:92dvh}
   async function fetchGroup(g) {
     const job = new AbortController();
     pending.set(g.id,job);
+    cardFor(g.id).setAttribute('aria-busy','true');
     try {
       const data = await api('/fetch?view=group&group_id='+g.id, null, job.signal);
       if (job.signal.aborted) return;
@@ -698,7 +733,10 @@ dialog form{display:flex;flex-direction:column;max-height:92vh;max-height:92dvh}
       const body = $('.group-body',cardFor(g.id));
       body.innerHTML = `<div class="row bad" role="alert">${esc(e.message)} <button data-act="retry">重新加载</button></div>`;
     } finally {
-      if (pending.get(g.id) === job) pending.delete(g.id);
+      if (pending.get(g.id) === job) {
+        pending.delete(g.id);
+        cardFor(g.id)?.removeAttribute('aria-busy');
+      }
       pump();
     }
   }
@@ -711,6 +749,7 @@ dialog form{display:flex;flex-direction:column;max-height:92vh;max-height:92dvh}
       showGroup(g);
     } else {
       OPEN.delete(g.id);
+      card.removeAttribute('aria-busy');
       pending.get(g.id)?.abort();
       pending.delete(g.id);
       if (g.member_count != null) { delete g.members; g.warnings = []; }
@@ -1041,7 +1080,7 @@ dialog form{display:flex;flex-direction:column;max-height:92vh;max-height:92dvh}
       syncFoldAll();
       return pump();
     }
-    if (act==='retry') { g.failed=false; return showGroup(g); }
+    if (act==='retry') { g.failed=false; showGroup(g); return pump(); }
     if (busy || loading || g.stale) return toast('数据更新中，请稍后操作');
     try {
       if (act==='edit') return editGroup(g);
