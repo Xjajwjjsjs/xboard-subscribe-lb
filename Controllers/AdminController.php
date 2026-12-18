@@ -51,17 +51,29 @@ class AdminController extends Controller
             return $this->success(['installed' => false]);
         }
         $now = time();
-        $all = GroupInspector::loadAll();
+        // 兼容既有调用方。摘要保留整组健康判定，详情只读所选组和关联承载。
+        $view = request()->query('view');
+        $summary = $view === 'summary';
+        $groupId = null;
+        if ($view === 'group') {
+            $groupId = filter_var(request()->query('group_id'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+            if (!$groupId) {
+                return $this->fail([422, '请选择有效的负载均衡组']);
+            }
+        }
+        $all = GroupInspector::loadAll($groupId, $summary);
+        $available = ServerSnapshot::availableOnly($all['snapshot']);
         $store = new AssignmentStore();
         $groups = [];
         foreach ($all['groups'] as $group) {
-            $insp = GroupInspector::inspect($group, $all['snapshot'], $now);
+            $insp = GroupInspector::inspect($group, $all['snapshot'], $now, $available);
             /** @var MemberPool $pool */
             $pool = $insp['pool'];
             $interval = LoadBalancer::clampInterval((int) $group['interval_seconds']);
             $counts = $store->activeCounts($group['id'], $now - $interval);
             $members = [];
-            foreach ($group['members'] as $m) {
+            $candidates = $summary ? [] : array_fill_keys($pool->candidates, true);
+            foreach ($summary ? [] : $group['members'] as $m) {
                 $sid = (int) $m['server_id'];
                 $s = $all['snapshot'][$sid] ?? null;
                 $e = $pool->entries[$sid] ?? null;
@@ -89,7 +101,7 @@ class AdminController extends Controller
                         'auto_ok' => $e['auto_ok'],
                         'health_reason' => $e['health_reason'],
                         'signals' => $e['signals'],
-                        'candidate' => $pool->isCandidate($sid),
+                        'candidate' => isset($candidates[$sid]),
                     ],
                     'assigned' => $counts[$sid] ?? 0,
                 ];
@@ -116,13 +128,15 @@ class AdminController extends Controller
                 'stored_state' => $group['state'],
                 'state_changed_at' => $group['state_changed_at'] !== null ? (int) $group['state_changed_at'] : null,
                 'checked_at' => $group['checked_at'] !== null ? (int) $group['checked_at'] : null,
-                'warnings' => $insp['warnings'],
+                'warnings' => $summary ? [] : $insp['warnings'],
                 'assigned_total' => array_sum($counts),
                 'reasons_1h' => $store->recentReasons($group['id'], $now - 3600),
                 'created_at' => (int) $group['created_at'],
                 'updated_at' => (int) $group['updated_at'],
-                'members' => $members,
-            ];
+            ] + ($summary ? [
+                'member_count' => count($group['members']),
+                'warning_count' => count($insp['warnings']),
+            ] : ['members' => $members]);
         }
         $lastCheck = null;
         try {
@@ -152,13 +166,18 @@ class AdminController extends Controller
     public function servers()
     {
         $memberOf = [];
+        $servers = Server::orderBy('sort')->orderBy('id');
         if (Tables::installed()) {
-            foreach (DB::table(Tables::MEMBERS)->get(['server_id', 'group_id']) as $row) {
-                $memberOf[(int) $row->server_id] = (int) $row->group_id;
+            if (request()->query('available') === '1') {
+                $servers->whereNotIn('id', DB::table(Tables::MEMBERS)->select('server_id')->whereNotNull('server_id'));
+            } else {
+                foreach (DB::table(Tables::MEMBERS)->get(['server_id', 'group_id']) as $row) {
+                    $memberOf[(int) $row->server_id] = (int) $row->group_id;
+                }
             }
         }
         $out = [];
-        foreach (Server::orderBy('sort')->orderBy('id')->get() as $s) {
+        foreach ($servers->get() as $s) {
             $out[] = [
                 'id' => (int) $s->id,
                 'name' => (string) $s->name,

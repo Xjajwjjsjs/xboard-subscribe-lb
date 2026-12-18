@@ -16,24 +16,38 @@ final class ServerSnapshot
      * @param int[] $serverIds
      * @return array<int, array> server_id => 服务器数组（含 available：show=1 且未超节点流量上限）
      */
-    public static function load(array $serverIds): array
+    public static function load(array $serverIds, bool $summaryOnly = false): array
     {
         $serverIds = array_values(array_unique(array_map('intval', $serverIds)));
         if (empty($serverIds)) {
             return [];
         }
+        // 摘要只用判定和提示所需的字段，分批释放模型，避免大量节点占满内存。
+        if ($summaryOnly) {
+            $out = [];
+            foreach (array_chunk($serverIds, 800) as $ids) {
+                $out += self::loadBatch($ids, true);
+            }
+            return $out;
+        }
+        return self::loadBatch($serverIds, false);
+    }
+
+    private static function loadBatch(array $serverIds, bool $summaryOnly): array
+    {
         $out = [];
         $servers = Server::whereIn('id', $serverIds)->get()->append(['last_check_at', 'is_online', 'online']);
+        // 部分面板支持一次批量读取本次请求的心跳，其他版本仍走原有访问器。
+        if ($summaryOnly && method_exists(Server::class, 'primeRuntimeSnapshot') && is_callable([Server::class, 'primeRuntimeSnapshot'])) {
+            Server::primeRuntimeSnapshot($servers);
+        }
         foreach ($servers as $server) {
             $cap = (int) ($server->transfer_enable ?? 0);
             $overCap = $cap > 0 && ((int) $server->u + (int) $server->d) >= $cap;
             $out[(int) $server->id] = [
                 'id' => (int) $server->id,
-                'name' => (string) $server->name,
                 'type' => (string) $server->type,
                 'host' => (string) $server->host,
-                'port' => (string) $server->port,
-                'server_port' => (int) $server->server_port,
                 'machine_id' => $server->machine_id !== null ? (int) $server->machine_id : null,
                 'parent_id' => $server->parent_id !== null ? (int) $server->parent_id : null,
                 'group_ids' => array_values(array_map('intval', (array) ($server->group_ids ?? []))),
@@ -43,12 +57,16 @@ final class ServerSnapshot
                 'rate' => $server->getCurrentRate(),
                 'rate_signature' => self::rateSignature($server),
                 'last_check_at' => $server->last_check_at,
+                'available' => (bool) $server->show && !$overCap,
+            ] + ($summaryOnly ? [] : [
+                'name' => (string) $server->name,
+                'port' => (string) $server->port,
+                'server_port' => (int) $server->server_port,
                 'is_online' => (int) $server->is_online,
                 'online' => (int) $server->online,
                 'over_cap' => $overCap,
                 'transport' => data_get($server->protocol_settings, 'transport'),
-                'available' => (bool) $server->show && !$overCap,
-            ];
+            ]);
         }
         return $out;
     }

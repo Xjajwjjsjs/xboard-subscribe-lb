@@ -21,24 +21,28 @@ final class GroupInspector
     /**
      * @return array{groups: array<int, array>, members: array<int, array>, snapshot: array<int, array>}
      */
-    public static function loadAll(): array
+    public static function loadAll(?int $groupId = null, bool $summaryOnly = false): array
     {
         $groups = [];
-        foreach (DB::table(Tables::GROUPS)->orderBy('sort')->orderBy('id')->get() as $row) {
+        foreach (DB::table(Tables::GROUPS)
+            ->when($groupId !== null, fn($q) => $q->where('id', $groupId))
+            ->orderBy('sort')->orderBy('id')->get() as $row) {
             $g = (array) $row;
             $g['id'] = (int) $g['id'];
             $g['members'] = [];
             $groups[$g['id']] = $g;
         }
         $members = [];
-        foreach (DB::table(Tables::MEMBERS)->orderBy('id')->get() as $row) {
+        foreach (DB::table(Tables::MEMBERS)
+            ->when($groupId !== null, fn($q) => $q->where('group_id', $groupId))
+            ->orderBy('id')->get() as $row) {
             $m = (array) $row;
             $members[(int) $m['id']] = $m;
             if (isset($groups[(int) $m['group_id']])) {
                 $groups[(int) $m['group_id']]['members'][] = $m;
             }
         }
-        $snapshot = ServerSnapshot::load(array_column($members, 'server_id'));
+        $snapshot = ServerSnapshot::load(array_column($members, 'server_id'), $summaryOnly);
         $parents = [];
         foreach ($groups as $group) {
             $options = json_decode($group['strategy_options'] ?? '{}', true);
@@ -53,15 +57,15 @@ final class GroupInspector
             }
         }
         if ($parents) {
-            $snapshot += ServerSnapshot::load($parents);
+            $snapshot += ServerSnapshot::load($parents, $summaryOnly);
         }
         return ['groups' => $groups, 'members' => $members, 'snapshot' => $snapshot];
     }
 
     /** 组级评估：返回 pool + 结论 + 配置风险提示 */
-    public static function inspect(array $group, array $snapshot, int $now): array
+    public static function inspect(array $group, array $snapshot, int $now, ?array $available = null): array
     {
-        $pool = MemberPool::build($group, $group['members'], ServerSnapshot::availableOnly($snapshot), $now);
+        $pool = MemberPool::build($group, $group['members'], $available ?? ServerSnapshot::availableOnly($snapshot), $now);
         $state = (int) $group['enabled'] ? $pool->state() : 'disabled';
         return [
             'pool' => $pool,
