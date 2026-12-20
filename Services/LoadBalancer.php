@@ -273,30 +273,53 @@ final class LoadBalancer
                 'draining_only:' . $gid, 1800);
         }
 
+        $options = json_decode($group['strategy_options'] ?? '{}', true);
+        $mapping = $options['egress_meters'] ?? [];
+        $quota = is_array($mapping) && $mapping ? EgressQuota::forPool($mapping, $pool, $now) : null;
+        if ($quota !== null && !$quota['fallback']) {
+            EventLog::record('egress_exhausted', EventLog::CRITICAL, $gid, null,
+                ['effect' => '可选落地额度全部耗尽，本次不下发该组'], 'egress_exhausted:' . $gid, 600);
+            return null;
+        }
+        $blocked = static function (int $id) use ($quota, $pool, $mapping): ?string {
+            if (!empty($quota['drop'])) {
+                $origin = EgressQuota::origin($pool->server($id) ?? [], $id);
+                if (isset($quota['drop'][$mapping[$origin] ?? ''])) {
+                    return 'egress_quota';
+                }
+            }
+            return $pool->whyNotKeepable($id);
+        };
+
         $current = $assignments === null ? null : ($assignments[$gid] ?? null);
         $reason = 'initial';
         if ($current !== null) {
             $sid = (int) $current['server_id'];
             $expired = $now >= (int) $current['assigned_at'] + $interval;
-            if (!$expired && $pool->keepable($sid)) {
+            $cause = $blocked($sid);
+            if (!$expired && $cause === null) {
                 return $this->decorate($group, $pool->server($sid), (string) $current['reason'], (int) $current['assigned_at']);
             }
-            $reason = $expired ? 'expired' : 'failover:' . $pool->whyNotKeepable($sid);
+            $reason = $expired ? 'expired' : 'failover:' . $cause;
         }
 
+        // Select one physical exit before considering the number or load of its ingress paths.
+        $fallbackIds = $pool->candidates;
+        if ($quota !== null) {
+            $seed = crc32('sub-lb-egress:' . $user->id . ':' . $gid . ':' . intdiv($now, $interval));
+            $fallbackIds = EgressQuota::choose($quota, $seed);
+        }
         if ($mode === self::MODE_PEEK) {
-            // 只读视角：没有有效分配时展示一个代表成员（候选首位），不写库
-            return $this->decorate($group, $pool->server($pool->candidates[0]), 'preview', null);
+            return $this->decorate($group, $pool->server($fallbackIds[0]), 'preview', null);
         }
 
         if ($assignments === null) {
-            $sid = $this->stableChoice($pool->candidates, (int) $user->id, $gid, $interval, $now, $pool->entries);
+            $sid = $this->stableChoice($fallbackIds, (int) $user->id, $gid, $interval, $now, $pool->entries);
             return $this->decorate($group, $pool->server($sid), 'degraded', null);
         }
 
-        $options = json_decode($group['strategy_options'] ?? '{}', true);
         $capacity = $pool->relayPolicy?->capacities() ?? $options['bandwidth_capacity_mbps'] ?? null;
-        $choiceIds = $pool->candidates;
+        $choiceIds = $quota === null ? $pool->candidates : EgressQuota::choose($quota);
         if ($pool->tier === MemberPool::TIER_ACTIVE && ($pool->relayPolicy !== null || (is_array($capacity) && count($capacity) >= 2))) {
             $this->machineLoadPreference ??= new MachineLoadPreference();
             $choiceIds = $this->machineLoadPreference->choose($pool, $choiceIds, $this->availableAll, $capacity, $now) ?: $choiceIds;
@@ -326,7 +349,7 @@ final class LoadBalancer
                     : $this->store->replace($current, $sid, $now, $reason);
             } catch (\Throwable $e) {
                 $this->noteStoreFailure($e, 'write', $gid);
-                $sid = $this->stableChoice($pool->candidates, (int) $user->id, $gid, $interval, $now, $pool->entries);
+                $sid = $this->stableChoice($fallbackIds, (int) $user->id, $gid, $interval, $now, $pool->entries);
                 return $this->decorate($group, $pool->server($sid), 'degraded', null);
             }
 
@@ -347,7 +370,7 @@ final class LoadBalancer
                 $current = $this->store->find((int) $user->id, $gid);
             } catch (\Throwable $e) {
                 $this->noteStoreFailure($e, 'read', $gid);
-                $sid = $this->stableChoice($pool->candidates, (int) $user->id, $gid, $interval, $now, $pool->entries);
+                $sid = $this->stableChoice($fallbackIds, (int) $user->id, $gid, $interval, $now, $pool->entries);
                 return $this->decorate($group, $pool->server($sid), 'degraded', null);
             }
             if ($current === null) {
@@ -356,15 +379,16 @@ final class LoadBalancer
             }
             $won = (int) $current['server_id'];
             $expired = $now >= (int) $current['assigned_at'] + $interval;
-            if (!$expired && $pool->keepable($won)) {
+            $cause = $blocked($won);
+            if (!$expired && $cause === null) {
                 $assignments[$gid] = $current;
                 return $this->decorate($group, $pool->server($won), (string) $current['reason'], (int) $current['assigned_at']);
             }
-            $reason = $expired ? 'expired' : 'failover:' . $pool->whyNotKeepable($won);
+            $reason = $expired ? 'expired' : 'failover:' . $cause;
         }
 
         // 极端竞争下 3 次都没写进去：本次用稳定哈希结果，不落库
-        $sid = $this->stableChoice($pool->candidates, (int) $user->id, $gid, $interval, $now, $pool->entries);
+        $sid = $this->stableChoice($fallbackIds, (int) $user->id, $gid, $interval, $now, $pool->entries);
         return $this->decorate($group, $pool->server($sid), 'unpersisted', null);
     }
 

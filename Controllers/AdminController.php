@@ -8,6 +8,7 @@ use App\Models\User;
 use Plugin\SubscribeLb\Services\AssignmentStore;
 use Plugin\SubscribeLb\Services\DnsResolver;
 use Plugin\SubscribeLb\Services\EventLog;
+use Plugin\SubscribeLb\Services\EgressQuota;
 use Plugin\SubscribeLb\Services\GroupInspector;
 use Plugin\SubscribeLb\Services\HealthEvaluator;
 use Plugin\SubscribeLb\Services\LoadBalancer;
@@ -82,6 +83,7 @@ class AdminController extends Controller
                     'server_id' => $sid,
                     'status' => $m['status'],
                     'weight' => WeightedChoice::weight($m),
+                    'origin_id' => (int) ($s['parent_id'] ?? 0) ?: $sid,
                     'standalone' => (int) $m['standalone'] === 1,
                     'managed' => $m['managed'] ?? null,
                     'health_override' => $m['health_override'],
@@ -136,7 +138,9 @@ class AdminController extends Controller
             ] + ($summary ? [
                 'member_count' => count($group['members']),
                 'warning_count' => count($insp['warnings']),
-            ] : ['members' => $members]);
+            ] : ['members' => $members] + ($groupId !== null && Schema::hasTable(EgressQuota::TABLE) ? [
+                'egress' => EgressSettings::describe($group, $pool, $now),
+            ] : []));
         }
         $lastCheck = null;
         try {
@@ -262,6 +266,29 @@ class AdminController extends Controller
     {
         if (!Tables::installed()) {
             return $this->fail([400, '负载均衡表未安装，请先执行迁移']);
+        }
+        if ($request->has('egress_quota')) {
+            if (!Schema::hasTable(EgressQuota::TABLE)) {
+                return $this->fail([409, '请先安装落地流量配置表']);
+            }
+            $payload = $request->validate([
+                'id' => 'required|integer|min:1',
+                'egress_quota' => 'required|array:revision,mapping,capacity_gb',
+                'egress_quota.revision' => 'required|string|size:64',
+                'egress_quota.mapping' => 'present|array|max:4096',
+                'egress_quota.mapping.*' => 'required|string|regex:/^[a-z][a-z0-9-]{0,47}$/D',
+                'egress_quota.capacity_gb' => 'present|array|max:512',
+                'egress_quota.capacity_gb.*' => 'required|integer|min:1|max:100000000',
+            ]);
+            $id = (int) $payload['id'];
+            try {
+                $result = EgressSettings::save($id, $payload['egress_quota']);
+            } catch (\InvalidArgumentException $error) {
+                return $this->fail([422, $error->getMessage()]);
+            }
+            EventLog::record('egress_updated', EventLog::INFO, $id, null,
+                ['by' => $this->actor($request)] + $result);
+            return $this->success(['id' => $id]);
         }
         $request->validate([
             'id' => 'nullable|integer',
@@ -403,7 +430,13 @@ class AdminController extends Controller
             return $this->fail([400, '域名解析功能需要先执行 002 迁移']);
         }
         if ($existing) {
-            DB::table(Tables::GROUPS)->where('id', $id)->update($data);
+            $update = DB::table(Tables::GROUPS)->where('id', $id);
+            if (array_key_exists('strategy_options', $data)) {
+                $update->where('strategy_options', $existing->strategy_options);
+            }
+            if (!$update->update($data) && !$update->exists()) {
+                return $this->fail([409, '组配置已更改，请刷新后重试']);
+            }
         } else {
             $data['created_at'] = $now;
             $id = DB::transaction(function () use ($data, $newIds, $now) {

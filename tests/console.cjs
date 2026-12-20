@@ -32,7 +32,16 @@ function detail(g) {
   members[0].server.name = '东京 <test> ' + 'A'.repeat(70);
   members[1].health_note = 'test'.repeat(40);
   members[1].health_override = 'down';
-  return {...g,members};
+  if (g.id !== 1) return {...g,members};
+  const keys = ['exit-a','exit-b'];
+  const origins = keys.map((_,i)=>({id:101+i,ports:'443',paths:900}));
+  members.forEach((m,i)=>m.origin_id=101+i%2);
+  const meters = Object.fromEntries(keys.map(key=>[key,{
+    name:key, registered:true, capacity_gb:1000, used:250e9, at:now-30, ok:true
+  }]));
+  const rows = keys.map(meter=>({meter,capacity_gb:1000,weight:10000,left:750e9,paths:900,status:'正常'}));
+  return {...g,members,egress:{meters,rows,origins,mapping:{101:keys[0],102:keys[1]},
+    mode:'按余量分配',revision:'a'.repeat(64),unmapped:0}};
 }
 const meta = {
   installed:true, now, last_check_at:now-24, groups:Array.from({length:40},(_,i)=>group(i+1)),
@@ -155,6 +164,29 @@ async function test(browser,width) {
   await first('[data-act=status]').selectOption('draining');
   await wait('#btnReload:enabled');
   assert.deepEqual(writes.at(-1),['member/update',{id:10012,status:'draining'}]);
+  assert.equal(await first('.quota-card strong').textContent(),'50.00%');
+  await click('[data-act=quota]');
+  await fit();
+  assert.equal(await page.locator('#quotaLimits input:visible').count(),2);
+  await page.selectOption('#quotaMap select[data-origin="102"]','exit-a');
+  assert.equal(await page.locator('#quotaLimits input:visible').count(),1);
+  await click('#dlgQuota [value=ok]');
+  assert.match(await page.textContent('#dlgQuota .dlg-error'),/至少/);
+  await page.selectOption('#quotaMap select[data-origin="102"]','exit-b');
+  await page.fill('[data-meter="exit-a"]','0');
+  assert.equal(await page.locator('#dlgQuota input:invalid').count(),1);
+  await page.fill('[data-meter="exit-a"]','2000');
+  page.once('dialog',dialog=>dialog.accept());
+  await submit();
+  assert.deepEqual(writes.at(-1),['group/save',{id:1,egress_quota:{revision:'a'.repeat(64),
+    mapping:{101:'exit-a',102:'exit-b'},capacity_gb:{'exit-a':2000,'exit-b':1000}}}]);
+  await wait('.group:not([aria-busy]) [data-act=quota]');
+  await click('[data-act=quota]');
+  await click('[name=quota_on]');
+  page.once('dialog',dialog=>dialog.accept());
+  await submit();
+  assert.deepEqual(writes.at(-1)[1].egress_quota.mapping,{});
+  await wait('.group:not([aria-busy]) [data-act=edit]');
   await click('[data-act=edit]');
   await fit();
   assert.equal(await page.inputValue('[name=relay_area]'),'asia');

@@ -285,6 +285,16 @@ dialog form{display:flex;flex-direction:column;max-height:92vh;max-height:92dvh}
   .assigned,.health,.count{flex-wrap:wrap;white-space:normal}
   header #backLink{margin-left:auto}
 }
+.quota{margin:12px 0 16px;padding:14px;border:1px solid var(--line);border-radius:12px;background:var(--soft)}
+.quota-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(215px,100%),1fr));gap:10px;margin:10px 0}
+.quota-card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;line-height:1.75}
+.quota-card strong{font-size:17px;color:var(--blue)}
+.quota-track{height:5px;border-radius:6px;background:var(--line);margin:7px 0;overflow:hidden}
+.quota-track>div{height:100%;background:var(--ok)}
+.quota-fields{margin:8px 0 15px}
+.quota-fields label{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}
+.quota-fields small{margin:0}
+.quota-fields input,.quota-fields select{width:100%}
 </style>
 </head>
 <body>
@@ -374,6 +384,24 @@ dialog form{display:flex;flex-direction:column;max-height:92vh;max-height:92dvh}
     </ul>
   </section>
 </main>
+<dialog id="dlgQuota" aria-labelledby="quotaTitle"><form method="dialog">
+  <div class="dlg-h" id="quotaTitle">落地流量</div>
+  <div class="dlg-b">
+    <label class="full"><input type="checkbox" name="quota_on">按落地机剩余流量分配</label>
+    <p class="full muted">建议每 15 分钟采集一次网卡收发总量。优先选落地，再按原有规则选中转和入口。余量 ≤ 2% 时优先改用其他落地，用尽后停止分配。所有落地均用尽时暂停下发该组。</p>
+    <div class="full" id="quotaFields">
+      <b>节点或父节点对应的落地机</b>
+      <p class="muted">同一台物理机的不同入口和分组都选同一计量通道。请先在采集器中登记计量通道，采集后即可选择。</p>
+      <div id="quotaMap" class="quota-fields"></div>
+      <b>每个账期的总容量（GB）</b>
+      <p class="muted">1 TB = 1000 GB。每台只填一次，所有使用它的组共享容量和用量。</p>
+      <div id="quotaLimits" class="quota-fields"></div>
+      <p id="quotaEmpty" class="muted">选择落地机后填写容量。</p>
+    </div>
+  </div>
+  <div class="dlg-f"><div class="dlg-error" role="status"></div><button type="button" value="cancel">取消</button><button value="ok" class="primary">保存</button></div>
+</form></dialog>
+
 <dialog id="dlgGroup" aria-labelledby="dlgGroupTitle"><form method="dialog">
   <div class="dlg-h" id="dlgGroupTitle">新建负载均衡组</div>
   <div class="dlg-b">
@@ -766,6 +794,7 @@ dialog form{display:flex;flex-direction:column;max-height:92vh;max-height:92dvh}
         <label><input type="checkbox" data-act="toggle" ${g.enabled?'checked':''}>启用此组</label>
         <span class="spacer"></span>
         <button data-act="edit">编辑组</button>
+        ${g.egress ? '<button data-act="quota">落地流量</button>' : ''}
         <button data-act="addMembers" class="primary">${icon('add')}添加成员</button>
         <button data-act="resetGroup">全部重新分配</button>
         <button data-act="dropGroup" class="danger">删除组</button>
@@ -777,6 +806,7 @@ dialog form{display:flex;flex-direction:column;max-height:92vh;max-height:92dvh}
         <span>不可用 ${sm.blocked}</span>
         <span>分配间隔 ${Math.round(g.interval_seconds/60)} 分钟</span>
       </div>
+      ${quotaSummary(g.egress,now)}
       <details class="config" ${v.config?'open':''}><summary>组配置与巡检记录</summary>
         <div class="stats">
           <span>组 ID ${g.id}</span><span>订阅条目 ID ${g.entry_id}</span><span>排序 ${esc(g.sort)}</span>
@@ -824,11 +854,12 @@ dialog form{display:flex;flex-direction:column;max-height:92vh;max-height:92dvh}
       (!q || `#${m.server_id} ${m.server?.name||''} ${m.server?.host||''}`.toLowerCase().includes(q)));
     v.page = Math.max(1,Math.min(v.page,Math.ceil(rows.length/SIZE)));
     $('.total',body).textContent = '共 '+rows.length+' 个成员';
-    $('.members',body).innerHTML = rows.slice((v.page-1)*SIZE,v.page*SIZE).map(m => memberRow(m,g.now||META.now)).join('') ||
+    $('.members',body).innerHTML = rows.slice((v.page-1)*SIZE,v.page*SIZE).map(m => memberRow(m,g.now||META.now,g.egress)).join('') ||
       empty(g.members.length ? '没有匹配的成员' : '此组还没有成员');
     pager($('.member-pager',body),rows.length,v.page,n => { v.page=n; renderMembers(g,body); topOf($('.member-tools',body)); });
   }
-  function memberRow(m,now) {
+  function memberRow(m,now,q) {
+    const meter = q?.meters?.[q.mapping[m.origin_id]];
     const s = m.server, ev = m.eval;
     const endpoint = s ? `${esc(s.type)} ${esc(s.host)}:${esc(s.port)}` : '<span class="st-bad chip">服务器已删除</span>';
     let evalTxt = '—';
@@ -848,9 +879,9 @@ dialog form{display:flex;flex-direction:column;max-height:92vh;max-height:92dvh}
       <div>
         <strong>#${m.server_id} ${esc(s?.name)}</strong>
         <div class="addr">${endpoint}</div>
-        <div class="row">${managed}${warnPerm}${hidden}</div>
+        <div class="row">${meter ? `<span class="chip">${esc(meter.name)}</span>` : ''}${managed}${warnPerm}${hidden}</div>
         <div class="row meta"><span>${s?esc(s.rate)+'×':'—'} · 分配 ${m.assigned} 人</span>
-          <button data-act="weight" aria-label="修改成员 #${m.server_id} 权重">权重 ${esc(m.weight??1)}</button>
+          <button data-act="weight" aria-label="修改成员 #${m.server_id} 权重">${meter?'路径权重':'权重'} ${esc(m.weight??1)}</button>
         </div>
       </div>
       <div>
@@ -1006,6 +1037,73 @@ dialog form{display:flex;flex-direction:column;max-height:92vh;max-height:92dvh}
     return picked;
   }
 
+  function quotaSummary(q, now) {
+    if (!q?.rows?.length) return '';
+    const total = q.rows.reduce((n,row)=>n+row.weight,0);
+    const tb = n => n==null ? '—' : (n/1e12).toFixed(3);
+    return `<section class="quota" aria-label="落地流量分配">
+      <div class="row"><b>落地流量</b><span class="muted">${esc(q.mode)}</span>
+        ${q.unmapped ? `<span class="bad">${q.unmapped} 条可选路径未绑定</span>` : ''}
+        <span class="spacer"></span><small>网卡双向用量 · TB</small></div>
+      <div class="quota-grid">${q.rows.map(row=>{
+        const m=q.meters[row.meter], share=total ? (row.weight/total*100).toFixed(2)+'%' : '—';
+        const percent=row.capacity_gb && row.left!=null ? Math.max(0,Math.min(100,100*row.left/(row.capacity_gb*1e9))) : 0;
+        return `<div class="quota-card">
+          <div class="row"><b>${esc(m.name)}</b><span class="spacer"></span><strong>${share}</strong></div>
+          <div class="muted">剩余 <b>${tb(row.left)}</b> / ${row.capacity_gb/1000} TB</div>
+          <div class="quota-track"><div style="width:${percent}%"></div></div>
+          <small>已用 ${tb(m.used)} TB · ${row.paths} 条可选路径</small>
+          <small>${esc(m.reset || '账期未知')} 重置</small>
+          <small class="${!row.weight || !m.ok ? 'bad' : ''}">${esc(row.status)} · ${m.at ? ago(m.at,now) : '待采集'}</small>
+        </div>`;
+      }).join('')}</div>
+      <small>百分比为新分配目标。按落地机共享余量、距重置时间和消耗速度调整。已建立的连接保持不变。</small>
+    </section>`;
+  }
+
+  function editQuota(g) {
+    const q=g.egress, dlg=$('#dlgQuota'), form=$('form',dlg);
+    $('#quotaTitle').textContent='落地流量 · '+g.name;
+    const enabled=form.quota_on, fields=$('#quotaFields'), limits=$('#quotaLimits');
+    enabled.checked=!!q.rows.length;
+    const entries=Object.entries(q.meters);
+    const selects=$('#quotaMap');
+    selects.innerHTML=q.origins.map(o=>`<label>
+      <span>#${o.id} · ${o.paths} 条路径<small>端口 ${esc(o.ports)}</small></span>
+      <select data-origin="${o.id}"><option value="">选择落地机</option>
+        ${entries.map(([key,m])=>`<option value="${esc(key)}" ${q.mapping[o.id]===key?'selected':''} ${!m.registered?'disabled':''}>${esc(m.name)}${m.registered?'':'（未登记）'}</option>`).join('')}
+      </select></label>`).join('') || '<span class="muted">请先添加在用成员</span>';
+    limits.innerHTML=entries.map(([key,m])=>`<label>
+      <span>${esc(m.name)}<small>${esc(m.reset || '账期未知')}</small></span>
+      <input data-meter="${esc(key)}" type="number" min="1" max="100000000" step="1" required
+        value="${m.capacity_gb ?? ''}" placeholder="总容量 GB"></label>`).join('');
+    const origins=[...selects.querySelectorAll('select')], inputs=[...limits.querySelectorAll('input')];
+    function sync() {
+      fields.hidden=!enabled.checked;
+      const keys=new Set(origins.map(s=>s.value).filter(Boolean));
+      origins.forEach(s=>{ s.disabled=!enabled.checked; s.required=enabled.checked; });
+      inputs.forEach(input=>{
+        input.closest('label').hidden=input.disabled=!enabled.checked || !keys.has(input.dataset.meter);
+      });
+      $('#quotaEmpty').hidden=keys.size>0;
+    }
+    enabled.onchange=selects.onchange=sync;
+    sync();
+    openDialog(dlg,async ()=>{
+      const mapping={}, capacity_gb={};
+      if (enabled.checked) {
+        for (const s of origins) mapping[s.dataset.origin]=s.value;
+        for (const input of inputs) if (!input.disabled) capacity_gb[input.dataset.meter]=+input.value;
+        if (Object.keys(capacity_gb).length<2) throw new Error('请至少选择两台落地机');
+        const changed=Object.entries(capacity_gb).filter(([k,v])=>q.meters[k].capacity_gb && q.meters[k].capacity_gb!==v);
+        if (changed.length && !confirm('以下共享容量将同步影响所有使用它的组，确认保存？\n'+
+          changed.map(([k,v])=>q.meters[k].name+'　'+q.meters[k].capacity_gb+' → '+v+' GB').join('\n'))) return;
+      } else if (q.rows.length && !confirm('关闭后本组恢复原有分配策略，其他组和共享容量保持不变。继续？')) return;
+      await write('/group/save',{id:g.id,egress_quota:{mapping,capacity_gb,revision:q.revision}},
+        '落地流量配置已保存',null,dlg);
+    });
+  }
+
   function editGroup(g) {
     const dlg = $('#dlgGroup'), f = $('form', dlg);
     $('#dlgGroupTitle').textContent = g ? `编辑「${g.name}」` : '新建负载均衡组';
@@ -1084,6 +1182,7 @@ dialog form{display:flex;flex-direction:column;max-height:92vh;max-height:92dvh}
     if (busy || loading || g.stale) return toast('数据更新中，请稍后操作');
     try {
       if (act==='edit') return editGroup(g);
+      if (act==='quota') return editQuota(g);
       if (act==='addMembers') return addMembers(g);
       if (act==='weight') return weight(g,m);
       if (act==='health') return health(g,m);
