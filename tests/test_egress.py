@@ -1,6 +1,9 @@
 import importlib.util
 import json
+from contextlib import redirect_stderr
 from datetime import datetime
+from io import StringIO
+from types import SimpleNamespace
 from pathlib import Path
 import sys
 import tempfile
@@ -54,8 +57,40 @@ class Sampling(unittest.TestCase):
         self.assertEqual((start.day, end.day), (29, 31))
         self.assertEqual(meter.cycle(datetime(2028, 2, 28, tzinfo=zone), 31)[1], start)
 
+    def test_retry_and_redaction(self):
+        deadline = meter.time.monotonic() + 100
+        raw = json.dumps({'interfaces': [self.data]}).encode()
+        error = meter.subprocess.CalledProcessError(7, ['private-command'])
+        with patch.object(meter.time, 'time', return_value=self.now), \
+                patch.object(meter.time, 'sleep') as wait, \
+                patch.object(meter.subprocess, 'run', side_effect=[error, SimpleNamespace(stdout=raw)]) as read, \
+                redirect_stderr(StringIO()) as log:
+            result = meter.sample_registered('east', self.entry, {}, self.now, deadline)
+        self.assertEqual(read.call_count, 2)
+        wait.assert_called_once_with(5)
+        self.assertEqual((result['ok'], result['used']), (True, 75))
+        self.assertIn('recovered', log.getvalue())
+        self.assertIn('command_exit_7', log.getvalue())
+        self.assertNotIn('private-command', log.getvalue())
+        self.assertNotIn('errors', result)
+
+    def test_no_retry_after_deadline_or_at_boundary(self):
+        previous = self.read()
+        boundary = previous['end'] - 10
+        for at, budget in [(self.now, 5), (boundary, 100)]:
+            with self.subTest(at=at), patch.object(meter.time, 'time', return_value=at), \
+                    patch.object(meter.time, 'sleep') as wait, \
+                    patch.object(meter.subprocess, 'run', side_effect=OSError('private')) as read, \
+                    redirect_stderr(StringIO()) as log:
+                result = meter.sample_registered('east', self.entry, previous, at, meter.time.monotonic() + budget)
+                self.assertEqual(read.call_count, 1)
+                wait.assert_not_called()
+                self.assertEqual(result, dict(previous, ok=False))
+                self.assertNotIn('private', log.getvalue())
+
     def test_publish_and_retain(self):
-        with tempfile.TemporaryDirectory() as d, patch.object(meter.time, 'time', return_value=self.now):
+        with tempfile.TemporaryDirectory() as d, patch.object(meter.time, 'time', return_value=self.now), \
+                patch.object(meter.time, 'sleep'), redirect_stderr(StringIO()):
             out = Path(d) / 'lb-egress.json'
             self.entry['command'] = [sys.executable, '-c', 'print(' + repr(json.dumps({'interfaces':[self.data]})) + ')']
             self.assertEqual(meter.collect({'east': self.entry}, out), [])

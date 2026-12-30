@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import time
 from zoneinfo import ZoneInfo
@@ -48,7 +49,23 @@ def usage(rows, start, stop):
                        if start <= checked(row['timestamp']) < stop))
 
 
-def sample(spec, previous, now, read=read_meter):
+def failure_code(error):
+    # Use fixed labels only. A subprocess exception can contain the full command.
+    if isinstance(error, subprocess.TimeoutExpired):
+        return 'read_timeout'
+    if isinstance(error, subprocess.CalledProcessError):
+        return f'command_exit_{error.returncode}'
+    if isinstance(error, OSError):
+        return 'read_error'
+    return {'interface mismatch': 'interface',
+            'stale or wrong cycle': 'stale_or_cycle',
+            'vnStat day does not match billing timezone': 'day_boundary',
+            'insufficient daily history': 'history',
+            'counter regressed': 'counter_regressed',
+            'invalid counter': 'counter_range'}.get(str(error), 'invalid_response')
+
+
+def sample(spec, previous, now, read=read_meter, *, errors=None):
     zone = ZoneInfo(spec['zone'])
     first, end = cycle(datetime.fromtimestamp(now, zone), spec['day'])
     start = int(first.timestamp())
@@ -89,10 +106,28 @@ def sample(spec, previous, now, read=read_meter):
                     window = stop - begin
                     daily = usage(hours, begin, stop) * 86400 // window
         out.update(at=at, used=used, daily=checked(daily), window=window, points=points, ok=True)
-    except (KeyError, IndexError, AttributeError, TypeError, ValueError, OSError, subprocess.SubprocessError):
+    except (KeyError, IndexError, AttributeError, TypeError, ValueError, OSError, subprocess.SubprocessError) as error:
+        if errors is not None:
+            errors.append(failure_code(error))
         # Never make an old reading look new or carry it over a billing boundary.
         out.update({k: old[k] for k in ('at', 'used', 'daily', 'window', 'points') if k in old})
     return out
+
+
+def sample_registered(key, spec, previous, now, deadline):
+    errors = []
+    result = sample(spec, previous, now, errors=errors)
+    if result['ok']:
+        return result
+    # One retry for a failed source, only while the current collection is fresh.
+    if time.monotonic() + 30 <= deadline and time.time() + 30 < result['end']:
+        time.sleep(5)
+        retry_at = int(time.time())
+        if now <= retry_at < result['end']:
+            result = sample(spec, previous, retry_at, errors=errors)
+    status = 'recovered' if result['ok'] else 'unavailable'
+    print('egress meter', key, status, 'errors', ','.join(errors), file=sys.stderr)
+    return result
 
 
 def validate(config):
@@ -120,9 +155,10 @@ def collect(config, output):
         fcntl.flock(lock, fcntl.LOCK_EX)
         previous = json.loads(output.read_text()) if output.exists() else {}
         now = int(time.time())
+        deadline = time.monotonic() + 120
         with ThreadPoolExecutor(max_workers=min(8, len(config))) as pool:
             rows = dict(zip(config, pool.map(
-                lambda key: sample(config[key], previous.get(key, {}), now), config)))
+                lambda key: sample_registered(key, config[key], previous.get(key, {}), now, deadline), config)))
         if int(time.time()) >= min(row['end'] for row in rows.values()):
             raise RuntimeError('cycle changed, retry sampling')
         body = json.dumps(rows, ensure_ascii=False, separators=(',', ':')).encode()

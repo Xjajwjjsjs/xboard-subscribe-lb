@@ -22,15 +22,18 @@ final class ServerSnapshot
         if (empty($serverIds)) {
             return [];
         }
-        // 摘要只用判定和提示所需的字段，分批释放模型，避免大量节点占满内存。
-        if ($summaryOnly) {
-            $out = [];
-            foreach (array_chunk($serverIds, 800) as $ids) {
-                $out += self::loadBatch($ids, true);
-            }
-            return $out;
+        // 分批释放完整和摘要模型，大批完整查询保持原有的主键顺序。
+        if (count($serverIds) <= 800) {
+            return self::loadBatch($serverIds, $summaryOnly);
         }
-        return self::loadBatch($serverIds, false);
+        if (!$summaryOnly) {
+            sort($serverIds, SORT_NUMERIC);
+        }
+        $out = [];
+        foreach (array_chunk($serverIds, 800) as $ids) {
+            $out += self::loadBatch($ids, $summaryOnly);
+        }
+        return $out;
     }
 
     private static function loadBatch(array $serverIds, bool $summaryOnly): array

@@ -28,6 +28,7 @@ class Plugin extends AbstractPlugin
     public function schedule(Schedule $schedule): void
     {
         // 巡检：TCP 探测、健康滞回、组状态告警、域名入口解析、入口子节点同步、清理
-        $schedule->command('sub-lb:check')->everyMinute()->withoutOverlapping(5)->runInBackground();
+        // Octane 可能每 30 秒检查调度。按分钟去重，避免短轮次重复累加成功或失败次数。
+        $schedule->command('sub-lb:check')->everyMinute()->onOneServer()->withoutOverlapping(5)->runInBackground();
     }
 }

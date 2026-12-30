@@ -37,6 +37,8 @@ class LbCheckCommand extends Command
     protected $description = '订阅负载均衡巡检：探测成员、更新健康状态、组状态告警、清理';
 
     private const PROBE_TIMEOUT = 4.0;
+    // 停用组保持预热，间隔低于结果失效线。恢复启用后立即随正常轮次检查。
+    private const INACTIVE_INTERVAL = 300;
     private const EVENT_RETENTION = 14 * 86400;
     private const ASSIGNMENT_RETENTION_MIN = 30 * 86400;
 
@@ -49,7 +51,7 @@ class LbCheckCommand extends Command
         // 互斥：调度（onOneServer/withoutOverlapping）之外手动执行时，避免两轮巡检并发导致探测连胜/连败计数丢失更新
         $lock = null;
         try {
-            $lock = Cache::lock('sub_lb:check_lock', 120);
+            $lock = Cache::lock('sub_lb:check_lock', 300);
             if (!$lock->get()) {
                 $this->line('另一轮 sub-lb:check 正在运行，跳过');
                 return self::SUCCESS;
@@ -94,19 +96,21 @@ class LbCheckCommand extends Command
         } catch (\Throwable $e) {
             $this->warn('entry child sync failed: ' . $e->getMessage());
         }
+        $lines = [];
         try {
             $all = GroupInspector::loadAll();
+            if (!$this->option('no-probe')) {
+                $lines = $this->probeMembers($all, $now);
+                unset($all); // 加载新状态前释放上一份快照。
+                $all = GroupInspector::loadAll();
+            }
         } catch (\Throwable $e) {
             EventLog::record('check_failed', EventLog::CRITICAL, null, null, ['error' => $e->getMessage()], 'check_failed', 1800);
             $this->tgAlert('check_failed', "★ 订阅负载均衡巡检失败\r\n错误：{$e->getMessage()}", 1800);
             return self::FAILURE;
         }
-
-        $lines = [];
-        if (!$this->option('no-probe')) {
-            $lines = array_merge($lines, $this->probeMembers($all, $now));
-            $all = GroupInspector::loadAll(); // 用刚写入的探测结果重新评估
-        }
+        // 用最新快照的时间评估心跳，避免把整轮探测耗时加到心跳宽限期。
+        $now = time();
         $lines = array_merge($resolveLines, $lines, $this->heartbeatTransitions($all, $now));
         $alerts = array_merge($resolveAlerts, $this->groupStates($all, $now));
 
@@ -142,7 +146,12 @@ class LbCheckCommand extends Command
             if (!in_array($mode, ['probe', 'heartbeat+probe'], true)) {
                 continue;
             }
+            $inactive = !(bool) $group['enabled'];
             foreach ($group['members'] as $m) {
+                $last = (int) ($m['probe_checked_at'] ?? 0);
+                if ($inactive && $last > 0 && $last <= $now && $now - $last < self::INACTIVE_INTERVAL) {
+                    continue;
+                }
                 $s = $all['snapshot'][(int) $m['server_id']] ?? null;
                 if ($s === null || !ServerSnapshot::probeable($s) || $m['status'] === 'disabled') {
                     continue;
@@ -154,7 +163,9 @@ class LbCheckCommand extends Command
         if (empty($targets)) {
             return [];
         }
-        $results = TcpProber::probe($targets, self::PROBE_TIMEOUT);
+        $results = TcpProber::probe($targets, self::PROBE_TIMEOUT, $stats);
+        $this->line(sprintf('TCP targets=%d unique=%d peak=%d elapsed_ms=%d',
+            $stats['targets'], $stats['unique'], $stats['peak'], $stats['ms']));
         $lines = [];
         foreach ($results as $mid => $r) {
             $m = $memberById[$mid];
@@ -210,6 +221,13 @@ class LbCheckCommand extends Command
                     continue; // 首次记录 / 本组不用心跳 / 已停用：只落状态不报
                 }
                 $txt = sprintf('「%s」成员 #%d 面板心跳 %s → %s', $group['name'], $m['server_id'], $m['hb_state'], $hb);
+                if ($hb === 'down') {
+                    $at = (int) ($s['last_check_at'] ?? 0);
+                    $txt .= $at > 0 ? '，节点心跳距今 ' . max(0, $now - $at) . ' 秒' : '，无节点心跳';
+                    if (in_array($mode, ['probe', 'heartbeat+probe'], true)) {
+                        $txt .= '，入口探测 ' . HealthEvaluator::probe($m, $now);
+                    }
+                }
                 $lines[] = $txt;
                 EventLog::record($hb === 'down' ? 'heartbeat_down' : 'heartbeat_up',
                     $hb === 'down' ? EventLog::WARNING : EventLog::INFO,
